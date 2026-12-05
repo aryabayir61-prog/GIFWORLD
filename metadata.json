@@ -1,0 +1,6 @@
+{
+  "name": "GIFWORLD",
+  "description": "Siyah beyaz liquid glass arayüzlü, çerçevesiz Pinterest tarzı GIF keşif ve koleksiyon platformu.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
