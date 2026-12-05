@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="glassBody" x1="256" y1="24" x2="256" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3E3E44" />
+      <stop offset="0.52" stop-color="#19191E" />
+      <stop offset="1" stop-color="#09090C" />
+    </linearGradient>
+    <linearGradient id="glassRim" x1="256" y1="24" x2="256" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.72" />
+      <stop offset="0.35" stop-color="#FFFFFF" stop-opacity="0.20" />
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.10" />
+    </linearGradient>
+    <linearGradient id="gloss" x1="160" y1="32" x2="352" y2="260" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.28" />
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="letter" x1="160" y1="120" x2="352" y2="392" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" />
+      <stop offset="1" stop-color="#CFCFD6" />
+    </linearGradient>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#glassBody)" stroke="url(#glassRim)" stroke-width="10" />
+  <rect x="52" y="52" width="408" height="408" rx="90" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="4" />
+  <path d="M136 32H376C426 32 468 72 478 122C396 168 292 206 178 232C118 245 72 238 42 224V136C42 78 84 32 136 32Z" fill="url(#gloss)" />
+  <path d="M324 196C305 171 278 158 246 158C188 158 144 202 144 256C144 310 188 354 246 354C300 354 342 318 349 266H248V232H384V256C384 333 324 390 246 390C168 390 108 331 108 256C108 181 168 122 246 122C292 122 332 142 358 175L324 196Z" fill="url(#letter)" />
+</svg>

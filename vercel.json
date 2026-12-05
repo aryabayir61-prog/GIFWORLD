@@ -3,6 +3,9 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "rewrites": [
-    { "source": "/((?!api/|gifs/|assets/).*)", "destination": "/index.html" }
+    {
+      "source": "/((?!api/|gifs/|assets/|favicon|apple-touch-icon|icon-|og-image|site\\.webmanifest).*)",
+      "destination": "/index.html"
+    }
   ]
 }
