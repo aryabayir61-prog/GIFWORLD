@@ -86,6 +86,7 @@ export interface GiphyApiItem {
   id?: string;
   title?: string;
   url?: string;
+  slug?: string;
   username?: string;
   tags?: string[];
   user?: {
@@ -97,6 +98,17 @@ export interface GiphyApiItem {
     original?: { url?: string; width?: string | number; height?: string | number };
     fixed_width?: { url?: string; width?: string | number; height?: string | number };
   };
+}
+
+function extractSlugTags(slugOrUrl: string | undefined, id: string): string[] {
+  if (!slugOrUrl) return [];
+  const lastSegment = slugOrUrl.split('/').filter(Boolean).pop() || '';
+  const withoutId = lastSegment.replace(new RegExp(`-?${id}$`, 'i'), '');
+  return withoutId
+    .split('-')
+    .map((w) => w.trim().toLowerCase())
+    .filter((w) => w.length >= 3 && !/^\d+$/.test(w))
+    .slice(0, 4);
 }
 
 export function normalizeGiphyResults(
@@ -122,8 +134,8 @@ export function normalizeGiphyResults(
     const avatarRaw = raw.user?.avatar_url || '';
     const creatorAvatar = isAllowedGifMediaUrl(avatarRaw) ? avatarRaw : undefined;
     const extraTags = Array.isArray(raw.tags)
-      ? raw.tags.filter((t) => typeof t === 'string' && t.trim().length > 0).slice(0, 3)
-      : [];
+      ? raw.tags.filter((t) => typeof t === 'string' && t.trim().length > 0).slice(0, 4)
+      : extractSlugTags(raw.slug || raw.url, raw.id);
 
     items.push({
       id: `giphy-${raw.id}`,

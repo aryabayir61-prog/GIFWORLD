@@ -13,6 +13,15 @@ import { SEED_GIFS } from './data/seedGifs';
 import type { AppViewMode, GifCategory, GifItem } from './types/gif';
 import { filterGifs, toggleIdInSet } from './utils/gifLogic';
 import { mergePaginatedGifs } from './utils/gifProviders';
+import {
+  buildRelatedSearchQueries,
+  createEmptyTasteProfile,
+  rankSimilarGifs,
+  recordImpressions,
+  recordTasteSignal,
+  TASTE_STORAGE_KEY,
+  type UserTasteProfile,
+} from './utils/recommendationEngine';
 
 const STORAGE_LIKES_KEY = 'gifworld:likes';
 const STORAGE_FAVS_KEY = 'gifworld:favorites';
@@ -54,6 +63,29 @@ function readStoredItemMap(): Record<string, GifItem> {
   }
 }
 
+function readStoredTasteProfile(): UserTasteProfile {
+  try {
+    const raw = localStorage.getItem(TASTE_STORAGE_KEY);
+    if (!raw) return createEmptyTasteProfile();
+    const parsed = JSON.parse(raw) as Partial<UserTasteProfile>;
+    if (!parsed || typeof parsed !== 'object') return createEmptyTasteProfile();
+    return {
+      version: 1,
+      tagWeights: parsed.tagWeights ?? {},
+      categoryWeights: parsed.categoryWeights ?? {},
+      creatorWeights: parsed.creatorWeights ?? {},
+      transitionMatrix: parsed.transitionMatrix ?? {},
+      impressions: parsed.impressions ?? {},
+      aspectRatioSum: typeof parsed.aspectRatioSum === 'number' ? parsed.aspectRatioSum : 0,
+      aspectRatioCount: typeof parsed.aspectRatioCount === 'number' ? parsed.aspectRatioCount : 0,
+      totalInteractions: typeof parsed.totalInteractions === 'number' ? parsed.totalInteractions : 0,
+      lastUpdatedAt: typeof parsed.lastUpdatedAt === 'number' ? parsed.lastUpdatedAt : Date.now(),
+    };
+  } catch {
+    return createEmptyTasteProfile();
+  }
+}
+
 interface ApiGifsResponse {
   items?: GifItem[];
   hasMore?: boolean;
@@ -69,6 +101,10 @@ export default function App() {
   const [savedItemsMap, setSavedItemsMap] = useState<Record<string, GifItem>>(() =>
     readStoredItemMap()
   );
+  const [tasteProfile, setTasteProfile] = useState<UserTasteProfile>(() =>
+    readStoredTasteProfile()
+  );
+
   const [liveGifs, setLiveGifs] = useState<GifItem[]>([]);
   const [isLoadingLive, setIsLoadingLive] = useState<boolean>(true);
   const [isLoadingMore, setIsLoadingMore] = useState<boolean>(false);
@@ -89,9 +125,18 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [selectedGifId, setSelectedGifId] = useState<string | null>(null);
+  const [rabbitHoleTrail, setRabbitHoleTrail] = useState<string[]>([]);
+  const [relatedPool, setRelatedPool] = useState<GifItem[]>([]);
+  const [similarPage, setSimilarPage] = useState<number>(0);
+  const [isLoadingSimilar, setIsLoadingSimilar] = useState<boolean>(false);
+  const [isLoadingMoreSimilar, setIsLoadingMoreSimilar] = useState<boolean>(false);
+  const [hasMoreSimilar, setHasMoreSimilar] = useState<boolean>(true);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
 
   const loadMoreControllerRef = useRef<AbortController | null>(null);
+  const activeDwellRef = useRef<{ gif: GifItem; openedAt: number } | null>(null);
+  const tasteProfileRef = useRef<UserTasteProfile>(tasteProfile);
+  tasteProfileRef.current = tasteProfile;
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -152,12 +197,7 @@ export default function App() {
   }, [viewMode, activeCategory, debouncedQuery, reloadNonce]);
 
   const handleLoadMore = useCallback(() => {
-    if (
-      viewMode !== 'explore' ||
-      isLoadingLive ||
-      isLoadingMore ||
-      !hasMore
-    ) {
+    if (viewMode !== 'explore' || isLoadingLive || isLoadingMore || !hasMore) {
       return;
     }
 
@@ -239,11 +279,22 @@ export default function App() {
     }
   }, [savedItemsMap]);
 
-  // Preserve all saved/liked/custom items across reloads (including previously saved items)
+  useEffect(() => {
+    try {
+      localStorage.setItem(TASTE_STORAGE_KEY, JSON.stringify(tasteProfile));
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [tasteProfile]);
+
+  // Preserve all saved/liked/custom/related items cleanly
   const allKnownGifs = useMemo(() => {
     const map = new Map<string, GifItem>();
     for (const g of customGifs) map.set(g.id, g);
     for (const g of liveGifs) map.set(g.id, g);
+    for (const g of relatedPool) {
+      if (!map.has(g.id)) map.set(g.id, g);
+    }
     for (const g of Object.values(savedItemsMap)) {
       if (!map.has(g.id)) map.set(g.id, g);
     }
@@ -251,7 +302,7 @@ export default function App() {
       if (!map.has(g.id)) map.set(g.id, g);
     }
     return Array.from(map.values());
-  }, [customGifs, liveGifs, savedItemsMap]);
+  }, [customGifs, liveGifs, relatedPool, savedItemsMap]);
 
   const visibleGifs = useMemo(() => {
     if (viewMode === 'explore') {
@@ -297,6 +348,136 @@ export default function App() {
         ? allKnownGifs.find((g) => g.id === selectedGifId) ?? null
         : null;
 
+  // Flush dwell-time feedback when switching away from or closing a GIF
+  const flushDwellSignal = useCallback(() => {
+    const active = activeDwellRef.current;
+    if (!active) return;
+    const dwellMs = Date.now() - active.openedAt;
+    activeDwellRef.current = null;
+    setTasteProfile((prev) =>
+      recordTasteSignal(prev, {
+        gif: active.gif,
+        signal: 'dwell',
+        dwellMs,
+      })
+    );
+  }, []);
+
+  // Track dwell start whenever selectedGif changes
+  useEffect(() => {
+    if (!selectedGif) {
+      flushDwellSignal();
+      return;
+    }
+    if (activeDwellRef.current && activeDwellRef.current.gif.id !== selectedGif.id) {
+      flushDwellSignal();
+    }
+    if (!activeDwellRef.current) {
+      activeDwellRef.current = { gif: selectedGif, openedAt: Date.now() };
+    }
+  }, [selectedGif, flushDwellSignal]);
+
+  // Reset pagination when switching seed GIF inside modal
+  useEffect(() => {
+    setSimilarPage(0);
+    setHasMoreSimilar(true);
+  }, [selectedGif?.id]);
+
+  // Fetch live multi-query GIPHY + Tenor pool tailored to selectedGif & learned profile
+  useEffect(() => {
+    if (!selectedGif) return;
+    const controller = new AbortController();
+    let active = true;
+    const isInitialPage = similarPage === 0;
+
+    if (isInitialPage) {
+      setIsLoadingSimilar(true);
+    } else {
+      setIsLoadingMoreSimilar(true);
+    }
+
+    const queries = buildRelatedSearchQueries(selectedGif, tasteProfileRef.current);
+    const offset = similarPage * 24;
+
+    Promise.allSettled(
+      queries.map((q) => {
+        const params = new URLSearchParams({
+          category: 'Tümü',
+          q,
+          offset: String(offset),
+        });
+        return fetch(`/api/gifs?${params.toString()}`, {
+          signal: controller.signal,
+        }).then((r) => (r.ok ? (r.json() as Promise<ApiGifsResponse>) : null));
+      })
+    )
+      .then((results) => {
+        if (!active) return;
+        const freshItems: GifItem[] = [];
+        let anyHasMore = false;
+
+        for (const r of results) {
+          if (r.status === 'fulfilled' && r.value) {
+            if (Array.isArray(r.value.items)) {
+              freshItems.push(...r.value.items);
+            }
+            if (r.value.hasMore) anyHasMore = true;
+          }
+        }
+
+        if (freshItems.length > 0) {
+          setRelatedPool((prev) => mergePaginatedGifs(prev, freshItems).slice(-320));
+        }
+        setHasMoreSimilar(anyHasMore && similarPage < 5);
+      })
+      .catch(() => {
+        // Keep in-memory ranked items on network error
+      })
+      .finally(() => {
+        if (!active) return;
+        setIsLoadingSimilar(false);
+        setIsLoadingMoreSimilar(false);
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [selectedGif?.id, similarPage]);
+
+  // Rank Benzer GIFler using on-device taste engine + MMR + serendipity bridge
+  const similarGifs = useMemo(() => {
+    if (!selectedGif) return [];
+    return rankSimilarGifs({
+      seedGif: selectedGif,
+      candidates: allKnownGifs,
+      profile: tasteProfile,
+      recentTrailIds: [...rabbitHoleTrail, selectedGif.id],
+      likedIds,
+      favoriteIds,
+      limit: 24 + similarPage * 20,
+    });
+  }, [
+    selectedGif,
+    allKnownGifs,
+    tasteProfile,
+    rabbitHoleTrail,
+    likedIds,
+    favoriteIds,
+    similarPage,
+  ]);
+
+  // Gently record exposure impressions for top surfaced similar items
+  const lastRecordedSeedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!selectedGif || similarGifs.length === 0) return;
+    const key = `${selectedGif.id}::${similarPage}`;
+    if (lastRecordedSeedRef.current === key) return;
+    lastRecordedSeedRef.current = key;
+    const topIds = similarGifs.slice(0, 12).map((g) => g.id);
+    setTasteProfile((prev) => recordImpressions(prev, topIds));
+  }, [selectedGif, similarGifs, similarPage]);
+
   const cacheGifMetadata = (id: string) => {
     const item = allKnownGifs.find((g) => g.id === id);
     if (!item) return;
@@ -305,13 +486,90 @@ export default function App() {
 
   const handleToggleLike = (id: string) => {
     cacheGifMetadata(id);
+    const wasLiked = likedIds.has(id);
     setLikedIds((prev) => toggleIdInSet(prev, id));
+    const item = allKnownGifs.find((g) => g.id === id);
+    if (item) {
+      setTasteProfile((prev) =>
+        recordTasteSignal(prev, {
+          gif: item,
+          signal: wasLiked ? 'unlike' : 'like',
+        })
+      );
+    }
   };
 
   const handleToggleFavorite = (id: string) => {
     cacheGifMetadata(id);
+    const wasFav = favoriteIds.has(id);
     setFavoriteIds((prev) => toggleIdInSet(prev, id));
+    const item = allKnownGifs.find((g) => g.id === id);
+    if (item) {
+      setTasteProfile((prev) =>
+        recordTasteSignal(prev, {
+          gif: item,
+          signal: wasFav ? 'unfavorite' : 'favorite',
+        })
+      );
+    }
   };
+
+  const handleShareGif = useCallback((gif: GifItem) => {
+    setTasteProfile((prev) =>
+      recordTasteSignal(prev, {
+        gif,
+        signal: 'share',
+      })
+    );
+  }, []);
+
+  const handleOpenGifFromGrid = (gif: GifItem) => {
+    setRabbitHoleTrail([]);
+    setSelectedGifId(gif.id);
+    setTasteProfile((prev) =>
+      recordTasteSignal(prev, {
+        gif,
+        signal: 'open',
+      })
+    );
+  };
+
+  const handleSelectSimilarGif = (nextGif: GifItem) => {
+    const previousGif = selectedGif;
+    flushDwellSignal();
+
+    setRelatedPool((prev) => mergePaginatedGifs(prev, [nextGif]));
+    if (previousGif) {
+      setRabbitHoleTrail((prev) => [...prev.slice(-24), previousGif.id]);
+    }
+    setSelectedGifId(nextGif.id);
+    setTasteProfile((prev) =>
+      recordTasteSignal(prev, {
+        gif: nextGif,
+        signal: 'related_click',
+        fromGif: previousGif,
+      })
+    );
+  };
+
+  const handleBackInTrail = () => {
+    if (rabbitHoleTrail.length === 0) return;
+    flushDwellSignal();
+    const prevId = rabbitHoleTrail[rabbitHoleTrail.length - 1];
+    setRabbitHoleTrail((prev) => prev.slice(0, -1));
+    setSelectedGifId(prevId);
+  };
+
+  const handleCloseModal = () => {
+    flushDwellSignal();
+    setRabbitHoleTrail([]);
+    setSelectedGifId(null);
+  };
+
+  const handleLoadMoreSimilar = useCallback(() => {
+    if (!hasMoreSimilar || isLoadingSimilar || isLoadingMoreSimilar) return;
+    setSimilarPage((p) => p + 1);
+  }, [hasMoreSimilar, isLoadingSimilar, isLoadingMoreSimilar]);
 
   const handleSelectHome = () => {
     setViewMode('explore');
@@ -331,6 +589,8 @@ export default function App() {
   };
 
   const handleSelectTag = (tag: string) => {
+    flushDwellSignal();
+    setRabbitHoleTrail([]);
     setViewMode('explore');
     setActiveCategory('Tümü');
     setSearchQuery(tag);
@@ -382,7 +642,7 @@ export default function App() {
           searchQuery={searchQuery}
           likedIds={likedIds}
           favoriteIds={favoriteIds}
-          onSelectGif={(gif) => setSelectedGifId(gif.id)}
+          onSelectGif={handleOpenGifFromGrid}
           onToggleLike={handleToggleLike}
           onToggleFavorite={handleToggleFavorite}
           onResetFilters={handleSelectHome}
@@ -395,9 +655,20 @@ export default function App() {
         gif={selectedGif}
         isLiked={selectedGif ? likedIds.has(selectedGif.id) : false}
         isFavorite={selectedGif ? favoriteIds.has(selectedGif.id) : false}
-        hasPrev={selectedIndex > 0}
-        hasNext={selectedIndex >= 0 && selectedIndex < visibleGifs.length - 1}
-        onClose={() => setSelectedGifId(null)}
+        hasPrev={selectedIndex > 0 && rabbitHoleTrail.length === 0}
+        hasNext={
+          selectedIndex >= 0 &&
+          selectedIndex < visibleGifs.length - 1 &&
+          rabbitHoleTrail.length === 0
+        }
+        canGoBackInTrail={rabbitHoleTrail.length > 0}
+        similarGifs={similarGifs}
+        isLoadingSimilar={isLoadingSimilar}
+        isLoadingMoreSimilar={isLoadingMoreSimilar}
+        hasMoreSimilar={hasMoreSimilar}
+        likedIds={likedIds}
+        favoriteIds={favoriteIds}
+        onClose={handleCloseModal}
         onPrev={() => {
           if (selectedIndex > 0) setSelectedGifId(visibleGifs[selectedIndex - 1].id);
         }}
@@ -406,9 +677,13 @@ export default function App() {
             setSelectedGifId(visibleGifs[selectedIndex + 1].id);
           }
         }}
+        onBackInTrail={handleBackInTrail}
         onToggleLike={handleToggleLike}
         onToggleFavorite={handleToggleFavorite}
         onSelectTag={handleSelectTag}
+        onSelectSimilarGif={handleSelectSimilarGif}
+        onLoadMoreSimilar={handleLoadMoreSimilar}
+        onShareGif={handleShareGif}
       />
 
       <AddGifModal
