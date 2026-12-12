@@ -3,6 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import { getGifApiPayload } from './src/server/gifApi.ts';
+import {
+  getMusicManifestPayload,
+  proxyMusicStream,
+} from './src/server/musicApi.ts';
+import { getRecapThemeChunkPayload } from './src/server/recapPoolApi.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -28,6 +33,28 @@ async function startServer() {
         cached: false,
         error: true,
       });
+    }
+  });
+
+  app.get('/api/recap-pool', async (req, res) => {
+    try {
+      const payload = await getRecapThemeChunkPayload(req.query.part);
+      res.json(payload);
+    } catch {
+      res.status(502).json({ part: 0, totalParts: 4, items: [], error: true });
+    }
+  });
+
+  app.get('/api/music', async (req, res) => {
+    try {
+      if (typeof req.query.stream === 'string' && req.query.stream.length > 0) {
+        await proxyMusicStream(req.query.stream, req, res);
+        return;
+      }
+      const payload = await getMusicManifestPayload();
+      res.json(payload);
+    } catch {
+      res.status(502).json({ tracks: [], error: true });
     }
   });
 

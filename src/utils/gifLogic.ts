@@ -34,7 +34,7 @@ export function filterGifs({
     if (viewMode === 'explore') {
       if (category === 'Trend') {
         if (!gif.isTrending) return false;
-      } else if (category !== 'Tümü') {
+      } else if (category !== 'Tümü' && category !== 'Sana Özel') {
         if (gif.category !== category) return false;
       }
     }

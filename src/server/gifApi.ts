@@ -13,7 +13,7 @@ import {
 const PER_PROVIDER_PAGE = 12;
 const MAX_OFFSET = 1200;
 const CACHE_TTL_MS = 5 * 60 * 1000;
-const MAX_CACHE_SIZE = 160;
+const MAX_CACHE_SIZE = 1200;
 const UPSTREAM_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
@@ -111,7 +111,7 @@ async function fetchHtml(url: string): Promise<string> {
   return res.text();
 }
 
-async function fetchTenorPool(
+export async function fetchTenorPool(
   slug: string,
   category: GifCategory
 ): Promise<GifItem[]> {
@@ -134,7 +134,7 @@ async function fetchTenorPool(
   return items;
 }
 
-async function fetchGiphySsrPool(
+export async function fetchGiphySsrPool(
   slug: string,
   category: GifCategory,
   isPrimaryTrending: boolean

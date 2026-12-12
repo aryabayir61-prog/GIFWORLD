@@ -1,5 +1,6 @@
 export type GifCategory =
   | 'Trend'
+  | 'Sana Özel'
   | 'Tümü'
   | 'Komedi'
   | 'Sinema'
@@ -21,7 +22,7 @@ export interface GifItem {
   previewUrl?: string;
   width: number;
   height: number;
-  category: Exclude<GifCategory, 'Trend' | 'Tümü'>;
+  category: Exclude<GifCategory, 'Trend' | 'Sana Özel' | 'Tümü'>;
   tags: string[];
   creatorName: string;
   creatorHandle: string;
@@ -37,7 +38,7 @@ export interface GifItem {
 export interface NewGifFormInput {
   title: string;
   url: string;
-  category: Exclude<GifCategory, 'Trend' | 'Tümü'>;
+  category: Exclude<GifCategory, 'Trend' | 'Sana Özel' | 'Tümü'>;
   creatorName: string;
   creatorHandle: string;
   tagsRaw: string;

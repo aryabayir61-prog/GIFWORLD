@@ -16,6 +16,7 @@ const ALLOWED_MEDIA_HOSTS = new Set([
 
 export const CATEGORY_TO_SEARCH_TERM: Record<GifCategory, string> = {
   Trend: 'trending',
+  'Sana Özel': 'aesthetic viral',
   Tümü: 'viral reaction',
   Komedi: 'funny',
   Sinema: 'movie cinema',
@@ -75,8 +76,12 @@ function cleanGifTitle(raw: string, category: string): string {
 
 function resolveItemCategory(
   requestedCategory: GifCategory
-): Exclude<GifCategory, 'Trend' | 'Tümü'> {
-  if (requestedCategory !== 'Trend' && requestedCategory !== 'Tümü') {
+): Exclude<GifCategory, 'Trend' | 'Sana Özel' | 'Tümü'> {
+  if (
+    requestedCategory !== 'Trend' &&
+    requestedCategory !== 'Sana Özel' &&
+    requestedCategory !== 'Tümü'
+  ) {
     return requestedCategory;
   }
   return 'Sanat';

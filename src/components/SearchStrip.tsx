@@ -1,6 +1,7 @@
 import { Search, X } from 'lucide-react';
 import { GIF_CATEGORIES } from '../data/seedGifs';
 import type { AppViewMode, GifCategory } from '../types/gif';
+import type { DropTargetKind } from '../utils/dragFavoriteLogic';
 
 interface SearchStripProps {
   searchQuery: string;
@@ -8,6 +9,13 @@ interface SearchStripProps {
   viewMode: AppViewMode;
   favoritesCount: number;
   likedCount: number;
+  isDraggingGif?: boolean;
+  hoveredTarget?: DropTargetKind | null;
+  registerDropTarget?: (
+    key: string,
+    kind: DropTargetKind,
+    el: HTMLElement | null
+  ) => void;
   onSearchChange: (value: string) => void;
   onSelectCategory: (category: GifCategory) => void;
   onSelectViewMode: (mode: AppViewMode) => void;
@@ -19,10 +27,16 @@ export function SearchStrip({
   viewMode,
   favoritesCount,
   likedCount,
+  isDraggingGif = false,
+  hoveredTarget = null,
+  registerDropTarget,
   onSearchChange,
   onSelectCategory,
   onSelectViewMode,
 }: SearchStripProps) {
+  const isFavHovered = hoveredTarget === 'favorites';
+  const isLikedHovered = hoveredTarget === 'liked';
+
   return (
     <section
       aria-label="Arama ve kategoriler"
@@ -73,23 +87,37 @@ export function SearchStrip({
           Akış
         </button>
         <button
+          ref={(el) =>
+            registerDropTarget?.('searchstrip-mobile-fav', 'favorites', el)
+          }
           type="button"
           onClick={() => onSelectViewMode('favorites')}
-          className={`pb-1 border-b whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-            viewMode === 'favorites'
-              ? 'text-white border-white'
-              : 'text-zinc-400 border-transparent hover:text-white'
+          className={`relative pb-1 border-b whitespace-nowrap shrink-0 cursor-pointer transition-all ${
+            isFavHovered
+              ? 'text-white border-white scale-110'
+              : viewMode === 'favorites'
+                ? 'text-white border-white'
+                : isDraggingGif
+                  ? 'text-white border-white/60'
+                  : 'text-zinc-400 border-transparent hover:text-white'
           }`}
         >
           Favoriler {favoritesCount > 0 ? `(${favoritesCount})` : ''}
         </button>
         <button
+          ref={(el) =>
+            registerDropTarget?.('searchstrip-mobile-liked', 'liked', el)
+          }
           type="button"
           onClick={() => onSelectViewMode('liked')}
-          className={`pb-1 border-b whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-            viewMode === 'liked'
-              ? 'text-white border-white'
-              : 'text-zinc-400 border-transparent hover:text-white'
+          className={`relative pb-1 border-b whitespace-nowrap shrink-0 cursor-pointer transition-all ${
+            isLikedHovered
+              ? 'text-white border-white scale-110'
+              : viewMode === 'liked'
+                ? 'text-white border-white'
+                : isDraggingGif
+                  ? 'text-white border-white/60'
+                  : 'text-zinc-400 border-transparent hover:text-white'
           }`}
         >
           Beğenilenler {likedCount > 0 ? `(${likedCount})` : ''}

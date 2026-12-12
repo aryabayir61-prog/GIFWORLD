@@ -228,3 +228,45 @@ test('recordImpressions suppresses over-exposed unclicked GIFs and buildRelatedS
   assert.equal(smQueries[0], 'sailor moon');
   assert.equal(smQueries.some((q) => q.includes('digital art')), false);
 });
+
+test('recordSearchSignal, buildPersonalizedFeedQueries, and rankPersonalizedFeed drive YouTube-style discovery', async () => {
+  const {
+    recordSearchSignal,
+    buildPersonalizedFeedQueries,
+    rankPersonalizedFeed,
+  } = await import('./recommendationEngine.ts');
+
+  let profile = createEmptyTasteProfile(1000);
+  const coldQueries = buildPersonalizedFeedQueries(profile, 0);
+  assert.equal(coldQueries.length, 2);
+
+  profile = recordSearchSignal(profile, 'cyberpunk', 2000);
+  assert.ok((profile.tagWeights['tok:cyberpunk'] ?? 0) > 0);
+  assert.ok((profile.tagWeights['concept:neon'] ?? 0) > 0);
+
+  const warmQueriesP0 = buildPersonalizedFeedQueries(profile, 0);
+  const warmQueriesP1 = buildPersonalizedFeedQueries(profile, 1);
+  assert.equal(warmQueriesP0.length, 2);
+  assert.equal(warmQueriesP0.some((x) => x.q?.includes('cyberpunk')), true);
+  assert.equal(warmQueriesP1.some((x) => x.category === 'Trend'), true);
+
+  const cyberGif = makeGif({
+    id: 'p-cyber',
+    title: 'Cyberpunk Neon City',
+    category: 'Retro',
+    tags: ['cyberpunk', 'neon'],
+  });
+  const plainGif = makeGif({
+    id: 'p-plain',
+    title: 'Plain Office Desk',
+    category: 'Sinema',
+    tags: ['office'],
+  });
+
+  const ranked = rankPersonalizedFeed({
+    candidates: [plainGif, cyberGif],
+    profile,
+    limit: 5,
+  });
+  assert.equal(ranked[0].id, 'p-cyber');
+});

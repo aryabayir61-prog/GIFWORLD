@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { Bookmark, Heart } from 'lucide-react';
 import type { AppViewMode, GifItem } from '../types/gif';
 import {
@@ -17,6 +23,14 @@ interface MasonryGridProps {
   searchQuery: string;
   likedIds: Set<string>;
   favoriteIds: Set<string>;
+  holdingGifId?: string | null;
+  holdProgress?: number;
+  activeDragGifId?: string | null;
+  shouldSuppressTileClick?: () => boolean;
+  onTilePointerDown?: (
+    gif: GifItem,
+    event: ReactPointerEvent<HTMLElement>
+  ) => void;
   onSelectGif: (gif: GifItem) => void;
   onToggleLike: (id: string) => void;
   onToggleFavorite: (id: string) => void;
@@ -30,6 +44,14 @@ interface GifTileProps {
   isLiked: boolean;
   isFavorite: boolean;
   eager: boolean;
+  isHolding: boolean;
+  holdProgress: number;
+  isDragged: boolean;
+  shouldSuppressTileClick?: () => boolean;
+  onTilePointerDown?: (
+    gif: GifItem,
+    event: ReactPointerEvent<HTMLElement>
+  ) => void;
   onSelect: (gif: GifItem) => void;
   onToggleLike: (id: string) => void;
   onToggleFavorite: (id: string) => void;
@@ -57,6 +79,11 @@ function GifTile({
   isLiked,
   isFavorite,
   eager,
+  isHolding,
+  holdProgress,
+  isDragged,
+  shouldSuppressTileClick,
+  onTilePointerDown,
   onSelect,
   onToggleLike,
   onToggleFavorite,
@@ -65,15 +92,42 @@ function GifTile({
   const likePopping = useReactionPop(isLiked);
   const favPopping = useReactionPop(isFavorite);
   const displayLikes = gif.likes + (isLiked ? 1 : 0);
+  const showHoldRing = isHolding && holdProgress > 0;
+  const ringCircumference = 2 * Math.PI * 16;
 
   return (
     <article
       data-testid="gif-tile"
-      className="animate-tile-in group relative w-full overflow-hidden bg-[#0c0c10] m-0 p-0 border-0 rounded-none"
+      data-holding={showHoldRing ? 'true' : 'false'}
+      data-dragged={isDragged ? 'true' : 'false'}
+      onPointerDown={(e) => {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('[data-action-btn="true"]')) return;
+        onTilePointerDown?.(gif, e);
+      }}
+      onContextMenu={(e) => {
+        if (isHolding || isDragged) {
+          e.preventDefault();
+        }
+      }}
+      className={`animate-tile-in group relative w-full overflow-hidden bg-[#0c0c10] m-0 p-0 border-0 rounded-none select-none transition-all duration-150 ${
+        isDragged
+          ? 'opacity-35 scale-[0.97]'
+          : showHoldRing
+            ? 'scale-[0.975]'
+            : ''
+      }`}
     >
       <button
         type="button"
-        onClick={() => onSelect(gif)}
+        draggable={false}
+        onClick={(e) => {
+          if (shouldSuppressTileClick?.()) {
+            e.preventDefault();
+            return;
+          }
+          onSelect(gif);
+        }}
         aria-label={`${gif.title} — ${gif.creatorHandle} detayını aç`}
         className="block w-full p-0 m-0 border-0 bg-transparent cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white"
       >
@@ -91,16 +145,56 @@ function GifTile({
             alt={gif.title}
             width={gif.width}
             height={gif.height}
+            draggable={false}
             loading={eager ? 'eager' : 'lazy'}
             referrerPolicy="no-referrer"
             onError={() => setImgFailed(true)}
-            className="block w-full h-auto object-cover transition-transform duration-300 ease-out group-hover:scale-[1.03]"
+            className="block w-full h-auto object-cover pointer-events-none transition-transform duration-300 ease-out group-hover:scale-[1.03]"
           />
         )}
       </button>
 
+      {/* Hold-to-pick-up tactile progress indicator (only visible after 85ms hold) */}
+      {showHoldRing && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black/35 backdrop-blur-[1px]"
+        >
+          <div className="relative flex h-12 w-12 items-center justify-center rounded-full bg-[#070709]/80 border border-white/15 shadow-lg">
+            <svg className="h-10 w-10 -rotate-90" viewBox="0 0 40 40">
+              <circle
+                cx="20"
+                cy="20"
+                r="16"
+                fill="none"
+                stroke="rgba(255,255,255,0.18)"
+                strokeWidth="2.5"
+              />
+              <circle
+                cx="20"
+                cy="20"
+                r="16"
+                fill="none"
+                stroke="#ffffff"
+                strokeWidth="2.5"
+                strokeLinecap="round"
+                strokeDasharray={ringCircumference}
+                strokeDashoffset={ringCircumference * (1 - holdProgress)}
+              />
+            </svg>
+            <Bookmark className="absolute h-3.5 w-3.5 text-white" />
+          </div>
+        </div>
+      )}
+
       {/* Frameless hover scrim: invisible at rest so GIFs remain pure edge-to-edge */}
-      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100 flex flex-col justify-end p-3">
+      <div
+        className={`pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent transition-opacity duration-200 flex flex-col justify-end p-3 ${
+          isHolding || isDragged
+            ? 'opacity-0'
+            : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+        }`}
+      >
         <div className="pointer-events-auto flex items-end justify-between gap-2">
           <div className="min-w-0 text-left">
             <p className="truncate text-xs font-medium text-white">
@@ -116,6 +210,7 @@ function GifTile({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
+              data-action-btn="true"
               onClick={() => onToggleLike(gif.id)}
               aria-label={isLiked ? `${gif.title} beğenisini kaldır` : `${gif.title} beğen`}
               aria-pressed={isLiked}
@@ -134,6 +229,7 @@ function GifTile({
             </button>
             <button
               type="button"
+              data-action-btn="true"
               onClick={() => onToggleFavorite(gif.id)}
               aria-label={
                 isFavorite
@@ -184,6 +280,11 @@ export function MasonryGrid({
   searchQuery,
   likedIds,
   favoriteIds,
+  holdingGifId = null,
+  holdProgress = 0,
+  activeDragGifId = null,
+  shouldSuppressTileClick,
+  onTilePointerDown,
   onSelectGif,
   onToggleLike,
   onToggleFavorite,
@@ -283,7 +384,7 @@ export function MasonryGrid({
 
     const emptyBody =
       viewMode === 'favorites'
-        ? 'Beğendiğin GIFlerin üzerine gelip kaydet simgesine veya detay penceresindeki Favorile tuşuna bas.'
+        ? 'Beğendiğin GIFlerin üzerine gelip kaydet simgesine bas ya da bir GIFe basılı tutup Favoriler sekmesine sürükle.'
         : viewMode === 'liked'
           ? 'Akıştaki herhangi bir GIFi beğendiğinde burada listelenecek.'
           : 'Farklı bir kelime deneyebilir veya Trend akışına dönebilirsin.';
@@ -321,6 +422,11 @@ export function MasonryGrid({
                 isLiked={likedIds.has(gif.id)}
                 isFavorite={favoriteIds.has(gif.id)}
                 eager={idx < 3}
+                isHolding={holdingGifId === gif.id}
+                holdProgress={holdingGifId === gif.id ? holdProgress : 0}
+                isDragged={activeDragGifId === gif.id}
+                shouldSuppressTileClick={shouldSuppressTileClick}
+                onTilePointerDown={onTilePointerDown}
                 onSelect={onSelectGif}
                 onToggleLike={onToggleLike}
                 onToggleFavorite={onToggleFavorite}

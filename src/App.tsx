@@ -3,25 +3,33 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AddGifModal } from './components/AddGifModal';
+import { DragFavoriteOverlay } from './components/DragFavoriteOverlay';
 import { GifDetailModal } from './components/GifDetailModal';
 import { MasonryGrid } from './components/MasonryGrid';
 import { SearchStrip } from './components/SearchStrip';
 import { TopBar } from './components/TopBar';
 import { SEED_GIFS } from './data/seedGifs';
+import { useHoldDragFavorite } from './hooks/useHoldDragFavorite';
 import type { AppViewMode, GifCategory, GifItem } from './types/gif';
 import { filterGifs, toggleIdInSet } from './utils/gifLogic';
 import { mergePaginatedGifs } from './utils/gifProviders';
+import { isRecapPath } from './utils/recapEngine';
 import {
+  buildPersonalizedFeedQueries,
   buildRelatedSearchQueries,
   createEmptyTasteProfile,
+  rankPersonalizedFeed,
   rankSimilarGifs,
   recordImpressions,
+  recordSearchSignal,
   recordTasteSignal,
   TASTE_STORAGE_KEY,
   type UserTasteProfile,
 } from './utils/recommendationEngine';
+
+const RecapPage = lazy(() => import('./components/RecapPage'));
 
 const STORAGE_LIKES_KEY = 'gifworld:likes';
 const STORAGE_FAVS_KEY = 'gifworld:favorites';
@@ -94,7 +102,7 @@ interface ApiGifsResponse {
   error?: boolean;
 }
 
-export default function App() {
+function MainGifWorldApp() {
   const [customGifs, setCustomGifs] = useState<GifItem[]>(() =>
     readStoredGifs(STORAGE_CUSTOM_KEY)
   );
@@ -137,6 +145,10 @@ export default function App() {
   const activeDwellRef = useRef<{ gif: GifItem; openedAt: number } | null>(null);
   const tasteProfileRef = useRef<UserTasteProfile>(tasteProfile);
   tasteProfileRef.current = tasteProfile;
+  const personalizedPageRef = useRef<number>(0);
+  const lastLearnedQueryRef = useRef<string>('');
+  const liveGifsRef = useRef<GifItem[]>(liveGifs);
+  liveGifsRef.current = liveGifs;
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -144,6 +156,13 @@ export default function App() {
     }, 280);
     return () => window.clearTimeout(timer);
   }, [searchQuery]);
+
+  // Train on-device taste engine from search queries
+  useEffect(() => {
+    if (!debouncedQuery || debouncedQuery === lastLearnedQueryRef.current) return;
+    lastLearnedQueryRef.current = debouncedQuery;
+    setTasteProfile((prev) => recordSearchSignal(prev, debouncedQuery));
+  }, [debouncedQuery]);
 
   // Initial page load when category or debounced query changes
   useEffect(() => {
@@ -159,6 +178,57 @@ export default function App() {
     setLiveGifs([]);
     setNextOffset(0);
     setHasMore(true);
+    personalizedPageRef.current = 0;
+
+    if (activeCategory === 'Sana Özel' && !debouncedQuery) {
+      const queries = buildPersonalizedFeedQueries(tasteProfileRef.current, 0);
+      Promise.allSettled(
+        queries.map((spec) => {
+          const p = new URLSearchParams({
+            category: spec.category,
+            offset: String(spec.offset),
+          });
+          if (spec.q) p.set('q', spec.q);
+          return fetch(`/api/gifs?${p.toString()}`, { signal: controller.signal }).then((res) =>
+            res.ok ? (res.json() as Promise<ApiGifsResponse>) : null
+          );
+        })
+      )
+        .then((results) => {
+          if (!active) return;
+          const pool: GifItem[] = [];
+          for (const r of results) {
+            if (r.status === 'fulfilled' && r.value?.items) {
+              pool.push(...r.value.items);
+            }
+          }
+          const ranked = rankPersonalizedFeed({
+            candidates: pool,
+            profile: tasteProfileRef.current,
+            likedIds,
+            favoriteIds,
+            limit: 24,
+          });
+          setLiveGifs(ranked);
+          setHasMore(ranked.length > 0);
+          personalizedPageRef.current = 1;
+          setLoadError(pool.length === 0);
+        })
+        .catch((err) => {
+          if (!active || (err instanceof Error && err.name === 'AbortError')) return;
+          setLiveGifs([]);
+          setHasMore(false);
+          setLoadError(true);
+        })
+        .finally(() => {
+          if (active) setIsLoadingLive(false);
+        });
+
+      return () => {
+        active = false;
+        controller.abort();
+      };
+    }
 
     const params = new URLSearchParams();
     params.set('category', activeCategory);
@@ -206,6 +276,53 @@ export default function App() {
     loadMoreControllerRef.current = controller;
     setIsLoadingMore(true);
 
+    if (activeCategory === 'Sana Özel' && !debouncedQuery) {
+      const pageIdx = personalizedPageRef.current;
+      const queries = buildPersonalizedFeedQueries(tasteProfileRef.current, pageIdx);
+      Promise.allSettled(
+        queries.map((spec) => {
+          const p = new URLSearchParams({
+            category: spec.category,
+            offset: String(spec.offset),
+          });
+          if (spec.q) p.set('q', spec.q);
+          return fetch(`/api/gifs?${p.toString()}`, { signal: controller.signal }).then((res) =>
+            res.ok ? (res.json() as Promise<ApiGifsResponse>) : null
+          );
+        })
+      )
+        .then((results) => {
+          if (controller.signal.aborted) return;
+          const pool: GifItem[] = [];
+          for (const r of results) {
+            if (r.status === 'fulfilled' && r.value?.items) {
+              pool.push(...r.value.items);
+            }
+          }
+          const existingIds = new Set(liveGifsRef.current.map((g) => g.id));
+          const ranked = rankPersonalizedFeed({
+            candidates: pool,
+            profile: tasteProfileRef.current,
+            likedIds,
+            favoriteIds,
+            excludeIds: existingIds,
+            limit: 24,
+          });
+          setLiveGifs((prev) => mergePaginatedGifs(prev, ranked));
+          personalizedPageRef.current = pageIdx + 1;
+          setHasMore(ranked.length > 0 && pageIdx < 16);
+        })
+        .catch(() => {
+          // Keep currently loaded GIFs on transient scroll fetch error
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setIsLoadingMore(false);
+          }
+        });
+      return;
+    }
+
     const params = new URLSearchParams();
     params.set('category', activeCategory);
     params.set('offset', String(nextOffset));
@@ -245,6 +362,8 @@ export default function App() {
     activeCategory,
     nextOffset,
     debouncedQuery,
+    likedIds,
+    favoriteIds,
   ]);
 
   useEffect(() => {
@@ -514,6 +633,46 @@ export default function App() {
     }
   };
 
+  const handleEnsureFavorite = useCallback((gif: GifItem) => {
+    setSavedItemsMap((prev) => ({ ...prev, [gif.id]: gif }));
+    setFavoriteIds((prev) => {
+      if (prev.has(gif.id)) return prev;
+      const next = new Set(prev);
+      next.add(gif.id);
+      return next;
+    });
+    setTasteProfile((prev) =>
+      recordTasteSignal(prev, {
+        gif,
+        signal: 'favorite',
+      })
+    );
+  }, []);
+
+  const handleEnsureLiked = useCallback((gif: GifItem) => {
+    setSavedItemsMap((prev) => ({ ...prev, [gif.id]: gif }));
+    setLikedIds((prev) => {
+      if (prev.has(gif.id)) return prev;
+      const next = new Set(prev);
+      next.add(gif.id);
+      return next;
+    });
+    setTasteProfile((prev) =>
+      recordTasteSignal(prev, {
+        gif,
+        signal: 'like',
+      })
+    );
+  }, []);
+
+  const holdDrag = useHoldDragFavorite({
+    favoriteIds,
+    likedIds,
+    disabled: Boolean(selectedGifId) || isAddModalOpen,
+    onEnsureFavorite: handleEnsureFavorite,
+    onEnsureLiked: handleEnsureLiked,
+  });
+
   const handleShareGif = useCallback((gif: GifItem) => {
     setTasteProfile((prev) =>
       recordTasteSignal(prev, {
@@ -608,12 +767,21 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#070709] text-[#F5F5F7] flex flex-col">
+    <div
+      data-dragging={holdDrag.isDraggingGif ? 'true' : 'false'}
+      className="min-h-screen bg-[#070709] text-[#F5F5F7] flex flex-col"
+    >
       <TopBar
         viewMode={viewMode}
         activeCategory={activeCategory}
         favoritesCount={favoriteIds.size}
         likedCount={likedIds.size}
+        isDraggingGif={holdDrag.isDraggingGif}
+        hoveredTarget={holdDrag.hoveredTarget}
+        proximities={holdDrag.proximities}
+        justFavoritedNonce={holdDrag.justFavoritedNonce}
+        justLikedNonce={holdDrag.justLikedNonce}
+        registerDropTarget={holdDrag.registerDropTarget}
         onSelectHome={handleSelectHome}
         onSelectExploreAll={handleSelectExploreAll}
         onSelectViewMode={(mode) => setViewMode(mode)}
@@ -627,6 +795,9 @@ export default function App() {
           viewMode={viewMode}
           favoritesCount={favoriteIds.size}
           likedCount={likedIds.size}
+          isDraggingGif={holdDrag.isDraggingGif}
+          hoveredTarget={holdDrag.hoveredTarget}
+          registerDropTarget={holdDrag.registerDropTarget}
           onSearchChange={setSearchQuery}
           onSelectCategory={handleSelectCategory}
           onSelectViewMode={(mode) => setViewMode(mode)}
@@ -642,6 +813,11 @@ export default function App() {
           searchQuery={searchQuery}
           likedIds={likedIds}
           favoriteIds={favoriteIds}
+          holdingGifId={holdDrag.holdingGifId}
+          holdProgress={holdDrag.holdProgress}
+          activeDragGifId={holdDrag.activeDragGifId}
+          shouldSuppressTileClick={holdDrag.shouldSuppressTileClick}
+          onTilePointerDown={holdDrag.onTilePointerDown}
           onSelectGif={handleOpenGifFromGrid}
           onToggleLike={handleToggleLike}
           onToggleFavorite={handleToggleFavorite}
@@ -650,6 +826,11 @@ export default function App() {
           onRetry={() => setReloadNonce((n) => n + 1)}
         />
       </main>
+
+      <DragFavoriteOverlay
+        dragState={holdDrag.dragState}
+        reducedMotion={holdDrag.reducedMotion}
+      />
 
       <GifDetailModal
         gif={selectedGif}
@@ -693,4 +874,25 @@ export default function App() {
       />
     </div>
   );
+}
+
+export default function App() {
+  const isRecap =
+    typeof window !== 'undefined' && isRecapPath(window.location.pathname);
+
+  if (isRecap) {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-[#070709] text-[#F5F5F7] flex items-center justify-center text-sm text-white/60">
+            2026 Recap yükleniyor...
+          </div>
+        }
+      >
+        <RecapPage />
+      </Suspense>
+    );
+  }
+
+  return <MainGifWorldApp />;
 }

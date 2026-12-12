@@ -756,3 +756,282 @@ export function buildRelatedSearchQueries(
   }
   return [primaryQuery, secondaryQuery];
 }
+
+/**
+ * Trains the on-device taste profile gently from user search queries.
+ */
+export function recordSearchSignal(
+  profile: UserTasteProfile,
+  query: string,
+  now = Date.now()
+): UserTasteProfile {
+  const tokens = tokenizeText(query).filter(
+    (t) => t.length >= 2 && !STOP_WORDS.has(t) && t !== 'sanat'
+  );
+  if (tokens.length === 0) return profile;
+
+  const elapsed = Math.max(0, now - (profile.lastUpdatedAt || now));
+  const decayFactor = Math.pow(0.5, elapsed / HALF_LIFE_MS);
+  const tagWeights = applyDecay(profile.tagWeights, decayFactor);
+
+  for (const tok of tokens.slice(0, 4)) {
+    const key = `tok:${tok}`;
+    tagWeights[key] = Math.max(-8, Math.min(25, (tagWeights[key] ?? 0) + 0.95));
+    const concepts = TOKEN_TO_CONCEPTS.get(tok);
+    if (concepts) {
+      for (const c of concepts) {
+        tagWeights[c] = Math.max(-8, Math.min(25, (tagWeights[c] ?? 0) + 0.75));
+      }
+    }
+  }
+
+  return {
+    ...profile,
+    tagWeights: pruneRecord(tagWeights, MAX_FEATURE_KEYS),
+    totalInteractions: profile.totalInteractions + 1,
+    lastUpdatedAt: now,
+  };
+}
+
+export interface PersonalizedFeedQuery {
+  category: GifCategory;
+  q?: string;
+  offset: number;
+}
+
+const COLD_START_EXPLORATION: Array<{ category: GifCategory; q?: string }> = [
+  { category: 'Trend' },
+  { category: 'Tümü', q: 'aesthetic loop' },
+  { category: 'Tümü', q: 'cyberpunk neon' },
+  { category: 'Tümü', q: 'funny cat' },
+  { category: 'Retro' },
+  { category: 'Uzay' },
+];
+
+/**
+ * Generates YouTube-style continuous home feed queries from the user's on-device
+ * taste clusters, Markov concept transitions, and controlled novelty/serendipity.
+ */
+export function buildPersonalizedFeedQueries(
+  profile: UserTasteProfile,
+  page: number
+): PersonalizedFeedQuery[] {
+  const safePage = Math.max(0, Math.floor(page));
+
+  const topTokens = Object.entries(profile.tagWeights)
+    .filter(([k, v]) => k.startsWith('tok:') && v > 0.45 && k.slice(4) !== 'sanat')
+    .sort((a, b) => b[1] - a[1])
+    .map(([k]) => k.slice(4))
+    .slice(0, 8);
+
+  const topConcepts = Object.entries(profile.tagWeights)
+    .filter(([k, v]) => k.startsWith('concept:') && v > 0.5)
+    .sort((a, b) => b[1] - a[1])
+    .map(([k]) => k)
+    .slice(0, 6);
+
+  const topCategories = Object.entries(profile.categoryWeights)
+    .filter(([k, v]) => k !== 'Trend' && k !== 'Sana Özel' && k !== 'Tümü' && v > 0.5)
+    .sort((a, b) => b[1] - a[1])
+    .map(([k]) => k as GifCategory);
+
+  if (topTokens.length === 0 && topConcepts.length === 0 && topCategories.length === 0) {
+    const a = COLD_START_EXPLORATION[(safePage * 2) % COLD_START_EXPLORATION.length];
+    const b = COLD_START_EXPLORATION[(safePage * 2 + 1) % COLD_START_EXPLORATION.length];
+    const offset = Math.floor((safePage * 2) / COLD_START_EXPLORATION.length) * 24;
+    return [
+      { ...a, offset },
+      { ...b, offset },
+    ];
+  }
+
+  const learnedStreams: Array<{ category: GifCategory; q?: string }> = [];
+
+  for (let i = 0; i < Math.min(4, topTokens.length); i++) {
+    const t1 = topTokens[i];
+    const t2 = topTokens[(i + 1) % topTokens.length];
+    const q = t2 && t2 !== t1 && i % 2 === 1 ? `${t1} ${t2}` : t1;
+    learnedStreams.push({ category: 'Tümü', q });
+  }
+
+  for (const concept of topConcepts) {
+    const row = profile.transitionMatrix[concept];
+    if (row) {
+      const nextTarget = Object.entries(row).sort((a, b) => b[1] - a[1])[0]?.[0];
+      if (nextTarget?.startsWith('tok:')) {
+        const seedWord = SEMANTIC_CLUSTERS[concept]?.[1] || '';
+        learnedStreams.push({
+          category: 'Tümü',
+          q: `${seedWord} ${nextTarget.slice(4)}`.trim(),
+        });
+      }
+    }
+    const conceptWord = SEMANTIC_CLUSTERS[concept]?.[1];
+    if (conceptWord) {
+      learnedStreams.push({ category: 'Tümü', q: conceptWord });
+    }
+  }
+
+  for (const cat of topCategories.slice(0, 2)) {
+    learnedStreams.push({ category: cat });
+  }
+
+  // Deduplicate query stream while keeping priority order
+  const uniqueStreams: Array<{ category: GifCategory; q?: string }> = [];
+  const seenKey = new Set<string>();
+  for (const s of learnedStreams) {
+    const key = `${s.category}::${(s.q || '').toLowerCase()}`;
+    if (!seenKey.has(key)) {
+      seenKey.add(key);
+      uniqueStreams.push(s);
+    }
+  }
+
+  const primary = uniqueStreams[safePage % uniqueStreams.length];
+  const primaryOffset = Math.floor(safePage / uniqueStreams.length) * 24;
+
+  // Alternate secondary slot between another high-affinity cluster, fresh Trend, and serendipity
+  let secondary: { category: GifCategory; q?: string };
+  let secondaryOffset = 0;
+  if (safePage % 3 === 1) {
+    secondary = { category: 'Trend' };
+    secondaryOffset = Math.floor(safePage / 3) * 24;
+  } else if (uniqueStreams.length > 1) {
+    const altIdx = (safePage + 1) % uniqueStreams.length;
+    secondary = uniqueStreams[altIdx];
+    secondaryOffset = Math.floor((safePage + 1) / uniqueStreams.length) * 24;
+  } else {
+    secondary = COLD_START_EXPLORATION[safePage % COLD_START_EXPLORATION.length];
+    secondaryOffset = Math.floor(safePage / COLD_START_EXPLORATION.length) * 24;
+  }
+
+  if (
+    primary.category === secondary.category &&
+    (primary.q || '') === (secondary.q || '')
+  ) {
+    return [
+      { ...primary, offset: primaryOffset },
+      { category: 'Trend', offset: Math.floor(safePage / 2) * 24 },
+    ];
+  }
+
+  return [
+    { ...primary, offset: primaryOffset },
+    { ...secondary, offset: secondaryOffset },
+  ];
+}
+
+export interface RankPersonalizedOptions {
+  candidates: GifItem[];
+  profile: UserTasteProfile;
+  likedIds?: Set<string>;
+  favoriteIds?: Set<string>;
+  excludeIds?: Set<string>;
+  limit?: number;
+}
+
+/**
+ * Ranks a personalized YouTube-style discovery feed using personal taste vector,
+ * aspect-ratio affinity, exposure fatigue suppression, MMR diversity, and 1:1 provider balance.
+ */
+export function rankPersonalizedFeed({
+  candidates,
+  profile,
+  likedIds = new Set<string>(),
+  favoriteIds = new Set<string>(),
+  excludeIds = new Set<string>(),
+  limit = 24,
+}: RankPersonalizedOptions): GifItem[] {
+  const uniqueMap = new Map<string, GifItem>();
+  for (const item of candidates) {
+    if (item && item.id && !excludeIds.has(item.id) && !uniqueMap.has(item.id)) {
+      uniqueMap.set(item.id, item);
+    }
+  }
+
+  const pool = Array.from(uniqueMap.values());
+  if (pool.length === 0) return [];
+
+  const candVecs = pool.map((g) => extractGifFeatures(g));
+  const idf = buildIdfMap(candVecs);
+  const userMeanLogRatio =
+    profile.aspectRatioCount > 1
+      ? profile.aspectRatioSum / profile.aspectRatioCount
+      : 0;
+
+  const scored: RankedCandidate[] = pool.map((gif, idx) => {
+    const candVec = candVecs[idx];
+    const personalTaste = computePersonalTasteAlignment(candVec, gif, profile);
+
+    const candRatio = gif.width > 0 && gif.height > 0 ? gif.width / gif.height : 1;
+    const diffUser = Math.log(candRatio) - userMeanLogRatio;
+    const aspectAffinity =
+      profile.aspectRatioCount > 1 ? Math.exp(-(diffUser * diffUser) / 0.9) : 0.5;
+
+    const popularityBoost = Math.min(1, Math.log10(Math.max(10, gif.likes)) / 4.2);
+
+    let noveltyMultiplier = 1;
+    if (likedIds.has(gif.id) || favoriteIds.has(gif.id)) {
+      noveltyMultiplier *= 0.45;
+    }
+    const impressionCount = profile.impressions[gif.id] ?? 0;
+    if (impressionCount > 0) {
+      noveltyMultiplier *= 1 / (1 + 0.25 * impressionCount);
+    }
+
+    const baseScore =
+      Math.max(0, personalTaste + 0.25) * 0.62 +
+      popularityBoost * 0.22 +
+      aspectAffinity * 0.16;
+
+    return {
+      gif,
+      score: Math.max(0.001, baseScore) * noveltyMultiplier,
+      contentSim: 0,
+      personalTaste,
+    };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+
+  const selected: RankedCandidate[] = [];
+  const selectedVecs: SparseVector[] = [];
+  const vecById = new Map<string, SparseVector>();
+  pool.forEach((g, idx) => vecById.set(g.id, candVecs[idx]));
+
+  const remaining = [...scored];
+  const targetCount = Math.min(limit, remaining.length);
+
+  while (selected.length < targetCount && remaining.length > 0) {
+    const lastSource = selected[selected.length - 1]?.gif.source;
+    let bestIdx = 0;
+    let bestObjective = -Infinity;
+    const scanLimit = Math.min(remaining.length, 48);
+
+    for (let i = 0; i < scanLimit; i++) {
+      const cand = remaining[i];
+      const candVec = vecById.get(cand.gif.id)!;
+
+      let maxRedundancy = 0;
+      for (const sv of selectedVecs.slice(-6)) {
+        const sim = idfCosineSimilarity(candVec, sv, idf);
+        if (sim > maxRedundancy) maxRedundancy = sim;
+      }
+
+      const sourceBalanceBonus =
+        lastSource && cand.gif.source && cand.gif.source !== lastSource ? 0.04 : 0;
+
+      const objective = cand.score - maxRedundancy * 0.26 + sourceBalanceBonus;
+      if (objective > bestObjective) {
+        bestObjective = objective;
+        bestIdx = i;
+      }
+    }
+
+    const [picked] = remaining.splice(bestIdx, 1);
+    selected.push(picked);
+    selectedVecs.push(vecById.get(picked.gif.id)!);
+  }
+
+  return selected.map((entry) => entry.gif);
+}

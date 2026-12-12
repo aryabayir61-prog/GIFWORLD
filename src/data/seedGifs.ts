@@ -2,6 +2,7 @@ import type { GifCategory, GifItem } from '../types/gif';
 
 export const GIF_CATEGORIES: GifCategory[] = [
   'Trend',
+  'Sana Özel',
   'Tümü',
   'Komedi',
   'Sinema',
